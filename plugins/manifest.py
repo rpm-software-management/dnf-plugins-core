@@ -105,7 +105,8 @@ class ManifestCommand(dnf.cli.Command):
         if self.cmd == 'new':
             if not self.use_system_repository:
                 demands.load_system_repo = False
-            self._setup_repositories()
+
+        self._setup_repositories()
 
         if self.opts.source:
             self.base.repos.enable_source_repos()
@@ -314,6 +315,9 @@ class ManifestCommand(dnf.cli.Command):
                 kwargs['mirrorlist'] = repository.mirrorlist
             else:
                 kwargs['baseurl'] = [repository.baseurl]
+            # For now, disable `gpgcheck` on all repositories until libpkgmanifest is capable
+            # of tracking which repositories should have `gpgcheck=true`.
+            kwargs['gpgcheck'] = False
             self.base.repos.add_new_repo(repository.id, self.base.conf, **kwargs)
 
         if self.base.conf.destdir:
