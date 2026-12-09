@@ -18,6 +18,16 @@ DEFAULT_MANIFEST_FILENAME = 'packages.manifest.yaml'
 MODULE_FILENAME = 'modules_dump.modulemd.yaml'
 MODULAR_DATA_SEPARATOR = '...'
 
+MANIFEST_CHECKSUM_METHOD_NAMES = {
+    libpkgmanifest.manifest.ChecksumMethod_CRC32: 'crc32',   # Not accepted by hawkey
+    libpkgmanifest.manifest.ChecksumMethod_CRC64: 'crc64',   # Not accepted by hawkey
+    libpkgmanifest.manifest.ChecksumMethod_MD5: 'md5',
+    libpkgmanifest.manifest.ChecksumMethod_SHA1: 'sha1',
+    libpkgmanifest.manifest.ChecksumMethod_SHA224: 'sha224',  # Not accepted by hawkey
+    libpkgmanifest.manifest.ChecksumMethod_SHA256: 'sha256',
+    libpkgmanifest.manifest.ChecksumMethod_SHA384: 'sha384',
+    libpkgmanifest.manifest.ChecksumMethod_SHA512: 'sha512',
+}
 
 # TODO: Translatable messages during configure phase? 
 
@@ -105,7 +115,8 @@ class ManifestCommand(dnf.cli.Command):
         if self.cmd == 'new':
             if not self.use_system_repository:
                 demands.load_system_repo = False
-            self._setup_repositories()
+
+        self._setup_repositories()
 
         if self.opts.source:
             self.base.repos.enable_source_repos()
@@ -155,29 +166,27 @@ class ManifestCommand(dnf.cli.Command):
         """
 
         for arch in self.archs:
-            specs = self._manifest_to_pkg_specs(arch)
             self._prepare_for_arch(arch)
 
+            packages = self._get_packages_from_manifest(arch, with_source=self.opts.source)
+
             if self.opts.per_arch:
-                specs_by_arch = {arch: [], "noarch": [], "src": []}
-                for spec in specs:
-                    nevra = hawkey.split_nevra(spec)
-                    if nevra.arch in ["noarch", "src"]:
-                        specs_by_arch[nevra.arch].append(spec)
+                packages_by_arch = {arch: [], "noarch": [], "src": []}
+                for pkg in packages:
+                    if pkg.arch in ["noarch", "src"]:
+                        packages_by_arch[pkg.arch].append(pkg)
                     else:
-                        specs_by_arch[arch].append(spec)
-                for category, category_specs in specs_by_arch.items():
-                    if category_specs:
+                        packages_by_arch[arch].append(pkg)
+                for category, category_packages in packages_by_arch.items():
+                    if category_packages:
                         category_dir = os.path.join(self.download_dir, category)
                         os.makedirs(category_dir, exist_ok=True) 
                         self.base.conf.destdir = category_dir
                         self.base.repos.all().pkgdir = category_dir
-                        pkgs = self._get_packages(category_specs)
-                        self.base.download_packages(pkgs, self.base.output.progress)
+                        self.base.download_packages(category_packages, self.base.output.progress)
                 self.base.conf.destdir = self.download_dir
             else:
-                pkgs = self._get_packages(specs)
-                self.base.download_packages(pkgs, self.base.output.progress)
+                self.base.download_packages(packages, self.base.output.progress)
 
         self._dump_modular_data()
 
@@ -195,8 +204,10 @@ class ManifestCommand(dnf.cli.Command):
         # we only support installing packages for the system base architecture
         arch = self.base.conf.arch
 
-        for spec in self._manifest_to_pkg_specs(arch):
-            self.base.install(spec)
+        packages = self._get_packages_from_manifest(arch)
+
+        for pkg in packages:
+            self.base.package_install(pkg)
 
     def _prepare_for_arch(self, arch):
         if arch != self.base.conf.arch:
@@ -314,17 +325,54 @@ class ManifestCommand(dnf.cli.Command):
                 kwargs['mirrorlist'] = repository.mirrorlist
             else:
                 kwargs['baseurl'] = [repository.baseurl]
+            # For now, disable `gpgcheck` on all repositories until libpkgmanifest is capable
+            # of tracking which repositories should have `gpgcheck=true`.
+            kwargs['gpgcheck'] = False
             self.base.repos.add_new_repo(repository.id, self.base.conf, **kwargs)
 
         if self.base.conf.destdir:
             self.base.repos.all().pkgdir = self.base.conf.destdir
 
-    def _manifest_to_pkgs(self, arch):
-        with_source = self.opts.source and self.cmd != 'install'
-        return self.manifest.packages.get(arch, with_source)
+    def _get_packages_from_manifest(self, arch, with_source=False):
+        pkgs, errors = [], []
 
-    def _manifest_to_pkg_specs(self, arch):
-        return [str(pkg.nevra) for pkg in self._manifest_to_pkgs(arch)]
+        for manifest_pkg in self.manifest.packages.get(arch, with_source):
+            nevra = str(manifest_pkg.nevra)
+
+            query = self.base.sack.query().available().filterm(nevra_strict=nevra).filterm(
+                reponame=manifest_pkg.repo_id)
+
+            candidates = query.run()
+            if not candidates:
+                errors.append(_("No package %s from repository %s available.") % (nevra, manifest_pkg.repo_id))
+                continue
+
+            digest = manifest_pkg.checksum.digest
+            if digest:
+                method_name = MANIFEST_CHECKSUM_METHOD_NAMES.get(
+                    manifest_pkg.checksum.method, str(manifest_pkg.checksum.method)
+                )
+                try:
+                    method = hawkey.chksum_type(method_name)
+                except ValueError:
+                    errors.append(_("Package %s has checksum with unsupported method: %s")
+                                  % (nevra, method_name))
+                    continue
+                candidates = [p for p in candidates
+                              if p.chksum and p.chksum[0] == method
+                              and binascii.hexlify(p.chksum[1]).decode().lower() == digest.lower()]
+                if not candidates:
+                    errors.append(_("No package %s with checksum %s available.") % (nevra, digest))
+                    continue
+
+            pkgs.append(candidates[0])
+
+        if errors:
+            for error in errors:
+                logger.error(error)
+            raise dnf.exceptions.Error(_("Some packages from the manifest were not found."))
+
+        return pkgs
 
     def _packages_action(self, packages, action='install'):
         for package in packages:
@@ -341,32 +389,18 @@ class ManifestCommand(dnf.cli.Command):
         elif action == 'disable':
             self.module_base.disable(modules)
 
-    def _get_packages(self, pkg_specs, source=False):
-        func = self._get_query_source if source else self._get_query
+    def _get_source_packages(self, pkgs):
+        nevras = {nevra for pkg in pkgs if (nevra := self._get_src_nevra_from_package(pkg)) is not None}
+
         queries = []
-        for pkg_spec in pkg_specs:
+        for pkg_spec in nevras:
             try:
-                queries.append(func(pkg_spec))
+                queries.append(self._get_query_source(pkg_spec))
             except dnf.exceptions.PackageNotFoundError as e:
                 logger.error(dnf.i18n.ucd(e))
                 raise dnf.exceptions.Error(e)
 
-        pkgs = list(itertools.chain(*queries))
-        return pkgs
-
-    def _get_source_packages(self, pkgs):
-        nevras = [nevra for pkg in pkgs if (nevra := self._get_src_nevra_from_package(pkg)) is not None]
-        return set(self._get_packages(nevras, True))
-
-    def _get_query(self, pkg_spec):
-        subj = dnf.subject.Subject(pkg_spec)
-        q = subj.get_best_query(self.base.sack, with_src=self.opts.source)
-        q = q.available()
-        q = q.filterm(latest_per_arch_by_priority=True)
-        if len(q.run()) == 0:
-            msg = _("No package %s available.") % (pkg_spec)
-            raise dnf.exceptions.PackageNotFoundError(msg)
-        return q
+        return set(itertools.chain(*queries))
 
     def _get_query_source(self, pkg_spec):
         subj = dnf.subject.Subject(pkg_spec)
@@ -414,7 +448,23 @@ class ManifestCommand(dnf.cli.Command):
             if dnf_pkg.from_repo in self.base.repos:
                 pkg.repo_id = dnf_pkg.from_repo
             else:
-                pkg.repo_id = 'bootstrap'
+                # The originating repo is unknown, find the package in available repos instead.
+                query = self.available_packages.filter(
+                    name=dnf_pkg.name,
+                    epoch=dnf_pkg.epoch,
+                    version=dnf_pkg.version,
+                    release=dnf_pkg.release,
+                    arch=dnf_pkg.arch)
+                candidates = query.filterm(latest_per_arch_by_priority=True).run()
+                if not candidates:
+                    raise dnf.exceptions.Error(
+                        _("Package %s is installed, but not available in any repository.") % str(dnf_pkg))
+                logger.warning(
+                    _("The originating repository of package %s is unknown, "
+                      "using another available repository instead.") % str(dnf_pkg))
+                pkg.repo_id = candidates[0].reponame
+                # Set the location already here when we have the query.
+                pkg.location = str(candidates[0].location)
 
         if pkg.repo_id in manifest.repositories:
             repository = manifest.repositories[pkg.repo_id]
@@ -434,6 +484,9 @@ class ManifestCommand(dnf.cli.Command):
         pkg.attach(manifest.repositories)
 
     def _setup_location(self, pkg, dnf_pkg):
+        if pkg.location:
+            # The location is already set.
+            return
         if dnf_pkg._from_system:
             self._setup_remote_location(pkg, dnf_pkg)
         else:

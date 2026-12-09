@@ -39,6 +39,9 @@ Subcommands
 ``download``
     Download all packages specified in the manifest file to disk.
 
+    If package checksums are specified, download only the packages that match
+    both the NEVRAs and package checksums, otherwise, match only the NEVRAs.
+
     By default, packages are downloaded to a subfolder named after the 
     manifest file. You can also use the global ``--destdir`` option to
     specify a custom directory for the downloaded packages.
@@ -50,6 +53,9 @@ Subcommands
 
 ``install``
     Install all packages specified in the manifest file.
+
+    If package checksums are specified, install only the packages that match
+    both the NEVRAs and package checksums, otherwise, match only the NEVRAs.
 
 ---------
 Arguments
