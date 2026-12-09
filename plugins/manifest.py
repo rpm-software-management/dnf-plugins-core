@@ -414,7 +414,23 @@ class ManifestCommand(dnf.cli.Command):
             if dnf_pkg.from_repo in self.base.repos:
                 pkg.repo_id = dnf_pkg.from_repo
             else:
-                pkg.repo_id = 'bootstrap'
+                # The originating repo is unknown, find the package in available repos instead.
+                query = self.available_packages.filter(
+                    name=dnf_pkg.name,
+                    epoch=dnf_pkg.epoch,
+                    version=dnf_pkg.version,
+                    release=dnf_pkg.release,
+                    arch=dnf_pkg.arch)
+                candidates = query.filterm(latest_per_arch_by_priority=True).run()
+                if not candidates:
+                    raise dnf.exceptions.Error(
+                        _("Package %s is installed, but not available in any repository.") % str(dnf_pkg))
+                logger.warning(
+                    _("The originating repository of package %s is unknown, "
+                      "using another available repository instead.") % str(dnf_pkg))
+                pkg.repo_id = candidates[0].reponame
+                # Set the location already here when we have the query.
+                pkg.location = str(candidates[0].location)
 
         if pkg.repo_id in manifest.repositories:
             repository = manifest.repositories[pkg.repo_id]
@@ -434,6 +450,9 @@ class ManifestCommand(dnf.cli.Command):
         pkg.attach(manifest.repositories)
 
     def _setup_location(self, pkg, dnf_pkg):
+        if pkg.location:
+            # The location is already set.
+            return
         if dnf_pkg._from_system:
             self._setup_remote_location(pkg, dnf_pkg)
         else:
