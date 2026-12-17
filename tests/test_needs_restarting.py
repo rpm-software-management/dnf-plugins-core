@@ -22,6 +22,8 @@ from __future__ import unicode_literals
 
 from unittest.mock import patch, Mock
 import dbus
+import dnf.exceptions
+import dnf.pycomp
 import needs_restarting
 import tests.support
 import tempfile
@@ -74,3 +76,97 @@ class OpenedFileTest(tests.support.TestCase):
         ofile = needs_restarting.OpenedFile(
             100, '/usr/lib64/libgtk-3.so.0.1000.9;54085c6e', True)
         self.assertEqual(ofile.presumed_name, '/usr/lib64/libgtk-3.so.0.1000.9')
+
+
+class PkgStub(object):
+    def __init__(self, name, installtime):
+        self.name = name
+        self.installtime = installtime
+
+
+class QueryStub(object):
+    """Minimal stand-in for dnf.query.Query.
+
+    ``installed`` is the set the rpmdb would return; ``need_reboot`` is what
+    filtering it by ``provides=NEED_REBOOT`` yields.
+    """
+
+    def __init__(self, installed, need_reboot=()):
+        self._installed = list(installed)
+        self._need_reboot = list(need_reboot)
+
+    def __len__(self):
+        return len(self._installed)
+
+    def __bool__(self):
+        return bool(self._installed)
+
+    __nonzero__ = __bool__
+
+    def installed(self):
+        return self
+
+    def filter(self, **kwargs):
+        if 'provides' in kwargs:
+            return self._need_reboot
+        return []
+
+
+class SackStub(object):
+    def __init__(self, installed, need_reboot=()):
+        self._installed = installed
+        self._need_reboot = need_reboot
+
+    def query(self):
+        return QueryStub(self._installed, self._need_reboot)
+
+
+class RebootHintTest(tests.support.TestCase):
+    """Behaviour of ``needs-restarting -r``.
+
+    An unreadable rpmdb makes the installed query come back empty instead of
+    raising, so the command must not fall through to "Reboot should not be
+    necessary" (RHEL-319872).
+    """
+
+    def setUp(self):
+        self.base = tests.support.BaseStub()
+        self.cmd = needs_restarting.NeedsRestartingCommand(
+            tests.support.CliStub(self.base))
+
+    def _run(self):
+        """Run ``-r``, returning (exit_info, stdout)."""
+        with patch('sys.stdout', new_callable=dnf.pycomp.StringIO) as stdout:
+            try:
+                tests.support.command_run(self.cmd, ['-r'])
+            except BaseException as e:
+                return e, stdout.getvalue()
+            return None, stdout.getvalue()
+
+    def test_unreadable_rpmdb_exits_2(self):
+        # BaseStub's sack is empty, which is what a failed rpmdb read leaves
+        # behind.
+        exc, stdout = self._run()
+        self.assertIsInstance(exc, SystemExit)
+        self.assertEqual(exc.code, needs_restarting.EXIT_CANNOT_DETERMINE)
+        self.assertNotIn('Reboot should not be necessary', stdout)
+
+    @patch('needs_restarting.ProcessStart')
+    def test_nothing_updated_since_boot_exits_0(self, process_start):
+        process_start.return_value.boot_time = 100
+        self.base.sack = SackStub([PkgStub('bash', 1)])
+
+        exc, stdout = self._run()
+        self.assertIsNone(exc)
+        self.assertIn('Reboot should not be necessary', stdout)
+
+    @patch('needs_restarting.ProcessStart')
+    def test_core_package_updated_since_boot_raises(self, process_start):
+        process_start.return_value.boot_time = 100
+        self.base.sack = SackStub([PkgStub('kernel', 200)],
+                                  need_reboot=[PkgStub('kernel', 200)])
+
+        exc, stdout = self._run()
+        # A bare dnf.exceptions.Error is how the command signals exit code 1.
+        self.assertIsInstance(exc, dnf.exceptions.Error)
+        self.assertIn('Reboot is required', stdout)

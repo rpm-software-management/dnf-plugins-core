@@ -44,6 +44,11 @@ NEED_REBOOT = ['kernel', 'kernel-core', 'kernel-rt', 'glibc',
                'linux-firmware', 'systemd', 'dbus', 'dbus-broker',
                'dbus-daemon', 'microcode_ctl']
 
+# Exit code for "unable to determine whether a reboot is required".  With -r,
+# 0 means "no reboot needed" and 1 means "reboot needed"; both are definite
+# answers, so a failure to read the rpmdb needs a code of its own.
+EXIT_CANNOT_DETERMINE = 2
+
 def get_options_from_dir(filepath, base):
     """
     Provide filepath as string if single dir or list of strings
@@ -339,6 +344,20 @@ class NeedsRestartingCommand(dnf.cli.Command):
         self.base.conf.optional_metadata_types += ["filelists"]
 
     def run(self):
+        if self.opts.reboothint and not self.base.sack.query().installed():
+            # A failed rpmdb read yields an empty query rather than an
+            # exception: librpm reports the error on stderr and returns
+            # success, so nothing propagates up to dnf.  Any system able to
+            # run this command has packages installed, so an empty installed
+            # set means the database could not be read, not that nothing was
+            # updated.  Reporting "no reboot needed" here would let automation
+            # skip a reboot that is actually required.
+            logger.critical(_(
+                'Could not read the list of installed packages: the RPM '
+                'database may be corrupted or unreadable. Unable to determine '
+                'whether a reboot is required.'))
+            sys.exit(EXIT_CANNOT_DETERMINE)
+
         process_start = ProcessStart()
         owning_pkg_fn = functools.partial(owning_package, self.base.sack)
         owning_pkg_fn = memoize(owning_pkg_fn)

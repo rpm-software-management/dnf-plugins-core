@@ -73,6 +73,11 @@ All general DNF options are accepted, see `Options` in :manpage:`dnf(8)` for det
 ``-r, --reboothint``
     Only report whether a reboot is required (exit code 1) or not (exit code 0).
 
+    If the list of installed packages cannot be read, for example because the
+    RPM database is corrupted or unreadable, no definite answer is possible.
+    In that case an error is reported and the exit code is 2, so that callers
+    are not told a reboot is unnecessary when this could not be established.
+
 ``-s, --services``
     Only list the affected systemd services that can be safely restarted.
     Services that should not be restarted (such as ``dbus-broker``) are
