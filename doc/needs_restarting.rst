@@ -72,6 +72,10 @@ All general DNF options are accepted, see `Options` in :manpage:`dnf(8)` for det
 
 ``-r, --reboothint``
     Only report whether a reboot is required (exit code 1) or not (exit code 0).
+    If the set of installed packages cannot be determined -- for example because
+    the rpmdb is unreadable or corrupted -- the reboot requirement cannot be
+    evaluated and the command exits with exit code 2 instead of reporting that
+    no reboot is needed.
 
 ``-s, --services``
     Only list the affected systemd services that can be safely restarted.

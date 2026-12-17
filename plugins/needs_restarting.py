@@ -33,8 +33,10 @@ import dbus
 import functools
 import os
 import re
+import rpm
 import stat
 import sys
+import tempfile
 import time
 
 
@@ -43,6 +45,47 @@ import time
 NEED_REBOOT = ['kernel', 'kernel-core', 'kernel-rt', 'glibc',
                'linux-firmware', 'systemd', 'dbus', 'dbus-broker',
                'dbus-daemon', 'microcode_ctl']
+
+def rpmdb_read_errors():
+    """Return librpm's error output from an independent read of the rpmdb.
+
+    libdnf populates the package sack through librpm.  When the rpmdb cannot be
+    read in full -- a corrupted sqlite backend, for example -- librpm reports
+    the failure through rpmlog but does not raise, so the sack silently ends up
+    holding only the subset of packages that could be read.  Callers cannot tell
+    that apart from a genuinely smaller system.
+
+    Re-read the rpmdb with rpmlog redirected to a temporary file so that any
+    such error becomes visible.  Returns the captured text, which is empty when
+    the rpmdb could be read without errors.
+    """
+    log = tempfile.NamedTemporaryFile(mode='w+', suffix='.rpmlog', delete=False)
+    try:
+        try:
+            rpm.setLogFile(log)
+        except Exception:
+            # Without log redirection we cannot tell whether the read failed.
+            # Report no errors rather than blocking on an unverifiable state.
+            return ''
+        try:
+            ts = rpm.TransactionSet()
+            for _unused in ts.dbMatch():
+                pass
+        finally:
+            try:
+                rpm.setLogFile(sys.stderr)
+            except Exception:
+                pass
+        log.flush()
+        with open(log.name) as fobj:
+            return fobj.read()
+    finally:
+        log.close()
+        try:
+            os.unlink(log.name)
+        except OSError:
+            pass
+
 
 def get_options_from_dir(filepath, base):
     """
@@ -327,7 +370,8 @@ class NeedsRestartingCommand(dnf.cli.Command):
                             help=_("only consider this user's processes"))
         parser.add_argument('-r', '--reboothint', action='store_true',
                             help=_("only report whether a reboot is required "
-                                   "(exit code 1) or not (exit code 0)"))
+                                   "(exit code 1) or not (exit code 0); exit "
+                                   "code 2 if it cannot be determined"))
         parser.add_argument('-s', '--services', action='store_true',
                             help=_("only report affected systemd services"))
         parser.add_argument('--exclude-services', action='store_true',
@@ -365,6 +409,20 @@ class NeedsRestartingCommand(dnf.cli.Command):
                       'https://access.redhat.com/solutions/27943')
                 raise dnf.exceptions.Error()  # Sets exit code 1
             else:
+                # Only an empty result is dangerous to report blindly: if the
+                # rpmdb could not be read in full, the packages that would have
+                # required a reboot may simply be the ones that were missed.
+                # Verify before claiming that no reboot is needed.
+                errors = rpmdb_read_errors()
+                if errors:
+                    logger.error(_('Failed to read the list of installed '
+                                   'packages, the rpmdb may be corrupted:'))
+                    for line in errors.strip().splitlines():
+                        logger.error('  %s', line)
+                    logger.error(_('Cannot determine whether a reboot is '
+                                   'required.'))
+                    self.cli.demands.success_exit_status = 2
+                    return None
                 print(_('No core libraries or services have been updated '
                         'since boot-up.'))
                 print(_('Reboot should not be necessary.'))
