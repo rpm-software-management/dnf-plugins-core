@@ -176,7 +176,7 @@ class VersionLockCommand(dnf.cli.Command):
                 if entry_cmd == '':
                     _write_locklist(self.base, [entry], self.opts.raw, True,
                                     "\n# Added lock on %s\n" % time.ctime(),
-                                    ADDING_SPEC, '')
+                                    ADDING_SPEC, False)
                 elif cmd != entry_cmd:
                     raise dnf.exceptions.Error(ALREADY_EXCLUDED.format(entry))
                 else:
@@ -187,7 +187,7 @@ class VersionLockCommand(dnf.cli.Command):
                 if entry_cmd == '':
                     _write_locklist(self.base, [entry], self.opts.raw, False,
                                     "\n# Added exclude on %s\n" % time.ctime(),
-                                    EXCLUDING_SPEC, '!')
+                                    EXCLUDING_SPEC, True)
                 elif cmd != entry_cmd:
                     raise dnf.exceptions.Error(ALREADY_LOCKED.format(entry))
                 else:
@@ -240,23 +240,23 @@ def _read_locklist():
 
 def _search_locklist(package):
     results = []
-    found = action = ''
     locked_specs = _read_locklist()
     for pkg in package:
-        match = False
         for ent in locked_specs:
-            found = action = ''
             if _match(ent, [pkg]):
-                found = ent
                 action = 'exclude' if ent.startswith('!') else 'add'
-                results.append((found, action))
-                match = True
-        if not match:
-            results.append((pkg, action))
+                results.append((ent, action))
+        # Report the argument itself for resolution even when some of the
+        # existing entries already match it.  A pattern can cover both locked
+        # and unlocked packages, and the locked ones must not keep the rest
+        # from being processed.  Specs that are already in the lock list are
+        # dropped again when it is written, so this cannot add duplicates.
+        results.append((pkg, ''))
     return results
 
 
-def _write_locklist(base, args, raw, try_installed, comment, info, prefix):
+def _write_locklist(base, args, raw, try_installed, comment, info, exclude):
+    prefix = '!' if exclude else ''
     specs = set()
     for pat in args:
         if raw:
@@ -275,6 +275,12 @@ def _write_locklist(base, args, raw, try_installed, comment, info, prefix):
 
         for pkg in pkgs:
             specs.add(pkgtup2spec(*pkg.pkgtup))
+
+    # Drop what is already locked (or already excluded, when writing an
+    # exclude) so that repeating a command, or using a pattern that matches
+    # both locked and unlocked packages, does not duplicate entries.
+    specs -= set(ent.lstrip('!') for ent in _read_locklist()
+                 if ent.startswith('!') == exclude)
 
     if specs:
         try:

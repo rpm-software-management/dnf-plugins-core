@@ -100,10 +100,14 @@ Subcommands
             Adding versionlock on: mutt-5:1.11.4-1.fc30.*
             Adding versionlock on: mutt-5:1.12.1-3.fc30.*
 
-    .. note:: Be careful when adding specific versions
+    .. note:: Adding a spec that is partly locked already
 
-        If you add a package specifying a version with ``dnf versionlock mutt-5:1.11.4-1.fc30.x86_64`` then, if you run ``dnf versionlock add mutt``
-        versionlock will not add ``mutt-5:1.12.1-3.fc30.x86_64``.
+        A spec is always resolved against the available packages, even when some of
+        the matching packages are locked already. If you lock a single version with
+        ``dnf versionlock add mutt-5:1.11.4-1.fc30.x86_64`` and then run
+        ``dnf versionlock add mutt``, the remaining versions of ``mutt`` are added
+        to the lock list as well. Entries that are present already are reported and
+        left alone, so repeating a command does not duplicate them.
 
 ``dnf versionlock exclude <package-name-spec>``
     Add an exclude (within  versionlock) for the available packages matching the spec. It means that
