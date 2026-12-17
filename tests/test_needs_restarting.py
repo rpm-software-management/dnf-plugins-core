@@ -23,6 +23,7 @@ from __future__ import unicode_literals
 from unittest.mock import patch, Mock
 import dbus
 import needs_restarting
+import sys
 import tests.support
 import tempfile
 
@@ -67,6 +68,43 @@ class NeedsRestartingTest(tests.support.TestCase):
         with patch("needs_restarting.list_smaps", return_value=smaps):
             ofiles = list(needs_restarting.list_opened_files(None));
             self.assertEqual(ofiles[0].presumed_name, '/usr/lib64/lib�Evil-13.37.so')
+
+
+class RpmdbReadErrorsTest(tests.support.TestCase):
+
+    RPMDB_ERROR = ("error: SELECT hnum, blob FROM 'Packages': "
+                   "11: database disk image is malformed\n")
+
+    @staticmethod
+    def _log_writer(text):
+        """Emulate librpm writing to the redirected rpmlog file."""
+        def set_log_file(fobj):
+            # The second call restores the previous log file; only the
+            # redirection to our temporary file should produce output.
+            if fobj is not None and fobj is not sys.stderr and text:
+                fobj.write(text)
+                fobj.flush()
+        return set_log_file
+
+    def test_no_errors_when_rpmdb_is_readable(self):
+        with patch('needs_restarting.rpm.setLogFile',
+                   side_effect=self._log_writer('')), \
+             patch('needs_restarting.rpm.TransactionSet'):
+            self.assertEqual(needs_restarting.rpmdb_read_errors(), '')
+
+    def test_errors_are_reported_when_rpmdb_read_fails(self):
+        with patch('needs_restarting.rpm.setLogFile',
+                   side_effect=self._log_writer(self.RPMDB_ERROR)), \
+             patch('needs_restarting.rpm.TransactionSet'):
+            self.assertIn('malformed', needs_restarting.rpmdb_read_errors())
+
+    def test_no_errors_when_log_cannot_be_redirected(self):
+        # Without log redirection the read cannot be verified; report no
+        # errors rather than failing on an unverifiable state.
+        with patch('needs_restarting.rpm.setLogFile',
+                   side_effect=ValueError('cannot redirect')), \
+             patch('needs_restarting.rpm.TransactionSet'):
+            self.assertEqual(needs_restarting.rpmdb_read_errors(), '')
 
 
 class OpenedFileTest(tests.support.TestCase):
