@@ -39,6 +39,7 @@ ALREADY_LOCKED = _('Package {} is already locked')
 ALREADY_EXCLUDED = _('Package {} is already excluded')
 DELETING_SPEC = _('Deleting versionlock for:')
 NOTFOUND_SPEC = _('No package found for:')
+EXCLUDED_SPEC = _('Package is excluded by the current configuration:')
 NO_VERSIONLOCK = _('Excludes from versionlock plugin were not applied')
 APPLY_LOCK = _('Versionlock plugin: number of lock rules from file "{}" applied: {}')
 APPLY_EXCLUDE = _('Versionlock plugin: number of exclude rules from file "{}" applied: {}')
@@ -271,7 +272,18 @@ def _write_locklist(base, args, raw, try_installed, comment, info, prefix):
             pkgs = subj.get_best_query(base.sack, with_nevra=True, with_provides=False,
                                        with_filenames=False)
         if not pkgs:
-            print("%s %s" % (NOTFOUND_SPEC, pat))
+            # A spec can also match nothing because every package it names is
+            # excluded, by excludepkgs or includepkgs in the configuration or
+            # by another plugin.  Reporting that as "no package found" sends
+            # the user looking for a package that is in fact right there, so
+            # look again with the excludes off and say which case it is.
+            if subj.get_best_query(base.sack, with_nevra=True,
+                                   with_provides=False, with_filenames=False,
+                                   query=base.sack.query(
+                                       flags=hawkey.IGNORE_EXCLUDES)):
+                print("%s %s" % (EXCLUDED_SPEC, pat))
+            else:
+                print("%s %s" % (NOTFOUND_SPEC, pat))
 
         for pkg in pkgs:
             specs.add(pkgtup2spec(*pkg.pkgtup))
