@@ -58,6 +58,43 @@ class NeedsRestartingTest(tests.support.TestCase):
              patch( "dbus.bus.BusConnection.__new__", side_effect=dbus.DBusException("Never should hit this exception if mock above works")):
                  self.assertIsNone(func(1234))
 
+    def _get_service_dbus(self, properties):
+        """Call get_service_dbus() against a unit with the given properties.
+
+        One Mock stands in for both dbus.Interface() results: the manager
+        interface GetUnitByPID() is called on, and the properties interface
+        Get() is called on.
+        """
+        interface = Mock()
+        interface.GetUnitByPID.return_value = \
+            '/org/freedesktop/systemd1/unit/test_2eservice'
+        interface.Get.side_effect = lambda _iface, prop: properties[prop]
+        with patch("dbus.SystemBus", return_value=Mock(spec=dbus.Bus)), \
+             patch("dbus.Interface", return_value=interface):
+            return needs_restarting.get_service_dbus(1234)
+
+    def test_get_service_dbus_refuse_manual_stop(self):
+        # D-Bus hands back a dbus.Boolean, which is an int subclass, so the
+        # third element has to be a real bool for callers to compare it.
+        service = self._get_service_dbus({
+            'Id': 'auditd.service',
+            'FragmentPath': '/usr/lib/systemd/system/auditd.service',
+            'RefuseManualStop': 1,
+        })
+        self.assertEqual(service, ('auditd.service',
+                                   '/usr/lib/systemd/system/auditd.service',
+                                   True))
+
+    def test_get_service_dbus_allows_manual_stop(self):
+        service = self._get_service_dbus({
+            'Id': 'sshd.service',
+            'FragmentPath': '/usr/lib/systemd/system/sshd.service',
+            'RefuseManualStop': 0,
+        })
+        self.assertEqual(service, ('sshd.service',
+                                   '/usr/lib/systemd/system/sshd.service',
+                                   False))
+
     def test_list_opened_files_garbage_filename(self):
         tempObj = tempfile.NamedTemporaryFile()
         tempFile = tempObj.name
