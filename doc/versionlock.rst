@@ -158,3 +158,17 @@ A specified package does not have to exist within the available cache of reposit
 to be considered valid for locking or exclusion. This is by design, to accommodate use
 cases such as a presently disabled repository. However, a package must exist in the
 repository cache when the ``add`` or ``exclude`` subcommands are invoked for it.
+
+A package filtered out by ``excludepkgs`` or ``includepkgs``, either in
+``dnf.conf`` or in a repository section, is not visible to ``add`` or
+``exclude`` even though it is in the repository cache, and no entry is written
+for it. This case is reported separately from a spec that matches nothing at
+all. To lock or exclude such a package anyway, repeat the command with
+``--disableexcludes=all``, or use ``--raw`` to record the spec without
+resolving it::
+
+    $ dnf versionlock add zsh
+    Package is excluded by the current configuration: zsh
+
+    $ dnf --disableexcludes=all versionlock add zsh
+    Adding versionlock on: zsh-0:5.8-9.el9.*
