@@ -169,7 +169,13 @@ def get_service_dbus(pid):
             "org.freedesktop.systemd1.Unit",
             'FragmentPath'
         )
-        return name, fragment_path
+        # A unit with RefuseManualStop=yes cannot be restarted with systemctl,
+        # systemd refuses the job outright.
+        refuse_manual_stop = bool(service_properties.Get(
+            "org.freedesktop.systemd1.Unit",
+            'RefuseManualStop'
+        ))
+        return name, fragment_path, refuse_manual_stop
     return
 
 def smap2opened_file(pid, line):
@@ -372,6 +378,7 @@ class NeedsRestartingCommand(dnf.cli.Command):
 
         stale_pids = set()
         stale_services = {}
+        refuse_manual_stop_services = set()
         uid = os.geteuid() if self.opts.useronly else None
         for ofile in list_opened_files(uid):
             pkg = owning_pkg_fn(ofile.presumed_name)
@@ -385,8 +392,10 @@ class NeedsRestartingCommand(dnf.cli.Command):
                 if result is None:
                     stale_pids.add(pid)
                 else:
-                    service_name, fragment_path = result
+                    service_name, fragment_path, refuse_manual_stop = result
                     stale_services[service_name] = fragment_path
+                    if refuse_manual_stop:
+                        refuse_manual_stop_services.add(service_name)
                     if not self.opts.exclude_services:
                         stale_pids.add(pid)
             else:
@@ -406,13 +415,26 @@ class NeedsRestartingCommand(dnf.cli.Command):
                     if unit_pkg and \
                             unit_pkg.name in installed_need_reboot_pkgs:
                         reboot_service_names.add(svc)
-            for svc in sorted(set(stale_services) - reboot_service_names):
+            # Services that refuse a manual stop cannot be restarted with
+            # systemctl at all, so listing them on stdout breaks the
+            # "services that can be safely restarted" contract the same way
+            # the NEED_REBOOT ones do.  Report them on stderr instead of
+            # dropping them, so the administrator still learns they are stale.
+            refused = refuse_manual_stop_services - reboot_service_names
+            for svc in sorted(set(stale_services) - reboot_service_names
+                              - refused):
                 print(svc)
             if reboot_service_names:
                 print(_('Warning: The following services should not be '
                         'restarted but require a reboot:'),
                       file=sys.stderr)
                 for name in sorted(reboot_service_names):
+                    print('  %s' % name, file=sys.stderr)
+            if refused:
+                print(_('Warning: The following services need restarting but '
+                        'are configured with RefuseManualStop:'),
+                      file=sys.stderr)
+                for name in sorted(refused):
                     print('  %s' % name, file=sys.stderr)
             return 0
 

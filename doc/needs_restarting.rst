@@ -76,7 +76,10 @@ All general DNF options are accepted, see `Options` in :manpage:`dnf(8)` for det
 ``-s, --services``
     Only list the affected systemd services that can be safely restarted.
     Services that should not be restarted (such as ``dbus-broker``) are
-    excluded and reported as a warning on stderr.
+    excluded and reported as a warning on stderr. Services that systemd
+    refuses to stop on request, because their unit sets
+    ``RefuseManualStop=yes`` (such as ``auditd``), cannot be restarted with
+    ``systemctl`` and are reported the same way.
 
 ``--exclude-services``
     Don't list stale processes that correspond to a systemd service.
