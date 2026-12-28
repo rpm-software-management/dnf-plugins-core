@@ -20,7 +20,7 @@ from __future__ import absolute_import
 from __future__ import print_function
 from __future__ import unicode_literals
 
-from unittest.mock import patch, Mock
+from unittest.mock import patch, Mock, mock_open
 import dbus
 import needs_restarting
 import tests.support
@@ -31,7 +31,26 @@ DEL_FILE = '3dcf000000-3dcf032000 r-xp 00000000 08:02 140759                ' \
 HEAP_FILE = '556d60d52000-556d60e1c000 rw-p 00000000 00:00 0                          [heap]'
 SO_FILE = '30efe06000-30efe07000 r--p 00006000 08:02 139936' \
           '                         /usr/lib64/libSM.so.6.0.1'
+STAT_FIELDS = 'S 1 1 1 0 -1 4194560 188 0 0 0 0 0 0 0 20 0 1 0 23528 5820416 ' \
+              '622 18446744073709551615 1 1 0 0 0 0 0 4096 0 0 0 0 17 5 0 0 0 0 0'
+
+
 class NeedsRestartingTest(tests.support.TestCase):
+    def test_process_start_comm(self):
+        # ProcessStart.__init__ reads the boot time from the running system
+        process_start = needs_restarting.ProcessStart.__new__(
+            needs_restarting.ProcessStart)
+        process_start.kernel_boot_time = 1000.0
+        process_start.boot_time = 1000.0
+        process_start.sc_clk_tck = 100
+
+        for comm in ('sleep', 'my sleep', '(sd-pam)',
+                     'cpsrvd (SSL) - wait', 'a) b', ') S 1 2 3'):
+            stat = '1234 (%s) %s\n' % (comm, STAT_FIELDS)
+            with patch('needs_restarting.open', mock_open(read_data=stat),
+                       create=True):
+                self.assertAlmostEqual(process_start(1234), 1235.28, msg=comm)
+
     def test_smap2opened_file(self):
         func = needs_restarting.smap2opened_file
         self.assertIsNone(func(1, 'Shared_Dirty:          0 kB'))

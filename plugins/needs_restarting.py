@@ -301,8 +301,10 @@ class ProcessStart(object):
         stat_fn = '/proc/%d/stat' % pid
         with open(stat_fn) as stat_file:
             stats_line = stat_file.read();
-            # Second field is a parens enclosed name which might include spaces
-            name_end = stats_line.find(')')
+            # Second field is a parens enclosed name which might include
+            # spaces and parentheses, e.g. "((sd-pam))". The fields after it
+            # never contain a parenthesis, so the name ends at the last one.
+            name_end = stats_line.rfind(')')
             if name_end < 0:
                 logger.warning("PID %s's stat line missing expected parenthesis ", pid)
                 return self.kernel_boot_time
